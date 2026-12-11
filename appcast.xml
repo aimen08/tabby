@@ -6,6 +6,19 @@
     <description>A minimal ⌥Tab app switcher for macOS.</description>
     <language>en</language>
     <item>
+      <title>1.0.5</title>
+      <link>https://github.com/aimen08/tabby/releases/tag/v1.0.5</link>
+      <sparkle:informationalUpdate>
+        <sparkle:belowVersion>12</sparkle:belowVersion>
+      </sparkle:informationalUpdate>
+      <pubDate>Fri, 11 Dec 2026 08:47:10 GMT</pubDate>
+      <sparkle:version>15</sparkle:version>
+      <sparkle:shortVersionString>1.0.5</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <description><![CDATA[<p>Every running app is now listed, and every preview is captured fresh each time the switcher opens, including hidden apps and minimized windows. Updating from 1.0.4 or earlier: this version can&#x27;t install itself, because it is signed with a new key. Download Tabby.dmg, replace the app in Applications, then allow Accessibility and Screen Recording again. Updates after this one install themselves.</p>]]></description>
+      <enclosure url="https://github.com/aimen08/tabby/releases/download/v1.0.5/Tabby.dmg" type="application/octet-stream" sparkle:edSignature="ejJwIlz1uEp8WdB/hO+fnkZ/qjgDivU8uH4e91krqx6ufW8quw4aBA7r4FW8UhQ4WmOTixAmkJks1xWFSWNpAA==" length="1573436" />
+    </item>
+    <item>
       <title>1.0.4</title>
       <pubDate>Mon, 02 Nov 2026 01:01:00 GMT</pubDate>
       <sparkle:version>11</sparkle:version>
