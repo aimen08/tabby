@@ -12,6 +12,13 @@ final class WindowPreviews {
     /// Counts refreshes, so a slow capture from an earlier one can't overwrite a newer one.
     private var generation = 0
 
+    /// A finished capture on its way back to the main thread. Older SDKs don't mark NSImage
+    /// as Sendable; this one is never touched again by the task that made it.
+    private struct Capture: @unchecked Sendable {
+        let pid: pid_t
+        let image: NSImage?
+    }
+
     private static let maxPixelWidth: CGFloat = 640
     /// Windows tried per app before settling for no preview.
     private static let maxAttempts = 3
@@ -28,15 +35,15 @@ final class WindowPreviews {
         let generation = generation
         Task { @MainActor [weak self] in
             let candidates = await Self.candidates()
-            await withTaskGroup(of: (pid_t, NSImage?).self) { group in
+            await withTaskGroup(of: Capture.self) { group in
                 for pid in pids {
                     let windows = candidates[pid] ?? []
-                    group.addTask { (pid, await Self.capture(firstOf: windows)) }
+                    group.addTask { Capture(pid: pid, image: await Self.capture(firstOf: windows)) }
                 }
-                for await (pid, image) in group {
+                for await result in group {
                     guard let self, generation == self.generation else { return }
-                    self.cache[pid] = image
-                    update(pid, image)
+                    self.cache[result.pid] = result.image
+                    update(result.pid, result.image)
                 }
             }
         }
