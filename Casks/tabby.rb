@@ -18,6 +18,11 @@ cask "tabby" do
 
   app "Tabby.app"
 
+  caveats <<~EOS
+    Upgrading from 1.0.4 or earlier: Tabby is signed with a new certificate, so
+    allow Accessibility and Screen Recording again in System Settings.
+  EOS
+
   zap trash: [
     "~/Library/Caches/com.aimen.tabby",
     "~/Library/HTTPStorages/com.aimen.tabby",

@@ -58,7 +58,10 @@ cat > "$CONTENTS/Info.plist" <<PLIST
 PLIST
 
 # Sign with a stable certificate so Accessibility / Screen Recording permission
-# survives rebuilds and updates. Put the identity name in .signing-identity.
+# survives rebuilds and updates. Scripts/setup-signing.sh creates it.
+# The signing key has a keychain of its own (see setup-signing.sh), which locks at logout.
+KEYCHAIN="$HOME/Library/Keychains/tabby-signing.keychain-db"
+[ -f "$KEYCHAIN" ] && security unlock-keychain -p "" "$KEYCHAIN"
 IDENTITY="${CODE_SIGN_IDENTITY:-$( [ -f .signing-identity ] && tr -d '\n' < .signing-identity || echo - )}"
 echo "→ Signing with: $IDENTITY"
 codesign --force --deep --sign "$IDENTITY" "$APP"

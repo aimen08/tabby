@@ -5,7 +5,7 @@
 #
 # Releases are cut locally, not in CI: the app must be signed with the stable
 # certificate in .signing-identity, or every update would cost users their
-# Accessibility permission.
+# Accessibility permission. Scripts/setup-signing.sh sets that up.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -15,7 +15,7 @@ SIGN_UPDATE=".build/artifacts/sparkle/Sparkle/bin/sign_update"
 
 gh auth status >/dev/null 2>&1 || { echo "✗ gh is not authenticated (gh auth login)"; exit 1; }
 [ -f "$KEY" ] || { echo "✗ Missing $KEY (Sparkle private key)"; exit 1; }
-[ -f .signing-identity ] || { echo "✗ Missing .signing-identity"; exit 1; }
+[ -f .signing-identity ] || { echo "✗ Missing .signing-identity (run Scripts/setup-signing.sh)"; exit 1; }
 [ "$(git branch --show-current)" = main ] || { echo "✗ Release from main"; exit 1; }
 [ -z "$(git status --porcelain)" ] || { echo "✗ Commit or stash your changes first"; exit 1; }
 
@@ -49,12 +49,20 @@ gh release create "$TAG" "$DMG" --repo "$REPO" --target "$(git rev-parse HEAD)" 
 echo "→ Updating appcast.xml and the Homebrew cask"
 SIGNATURE="$("$SIGN_UPDATE" --ed-key-file "$KEY" "$DMG")"
 VERSION="$VERSION" BUILD_NUMBER="$BUILD_NUMBER" SIGNATURE="$SIGNATURE" NOTES="$NOTES" \
-URL="https://github.com/$REPO/releases/download/$TAG/Tabby.dmg" python3 - <<'PY'
+URL="https://github.com/$REPO/releases/download/$TAG/Tabby.dmg" \
+PAGE="https://github.com/$REPO/releases/tag/$TAG" python3 - <<'PY'
 import html, os, pathlib
 from email.utils import formatdate
 e = os.environ
+# The keys that signed 1.0.4 and earlier (builds below 12) were lost, so those copies
+# can't verify anything newer. For them the item is only a notice linking to the release
+# page; later builds trust the current key and install it as usual.
 item = f"""    <item>
       <title>{e['VERSION']}</title>
+      <link>{e['PAGE']}</link>
+      <sparkle:informationalUpdate>
+        <sparkle:belowVersion>12</sparkle:belowVersion>
+      </sparkle:informationalUpdate>
       <pubDate>{formatdate(usegmt=True)}</pubDate>
       <sparkle:version>{e['BUILD_NUMBER']}</sparkle:version>
       <sparkle:shortVersionString>{e['VERSION']}</sparkle:shortVersionString>

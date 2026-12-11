@@ -63,6 +63,10 @@ Use the full `aimen08/tabby/tabby` name: plain `tabby` is a different app (the T
 
 Quit AltTab or any other switcher that uses ⌥Tab first. Requires macOS 14 or later.
 
+### Updating from 1.0.4 or earlier
+
+Those versions can't update themselves: the key their updates were signed with was lost, so 1.0.5 is signed with a new one. Download **[Tabby.dmg](https://github.com/aimen08/tabby/releases/latest/download/Tabby.dmg)** and replace the app, then allow Accessibility and Screen Recording again. If ⌥Tab still does nothing, remove Tabby from the Accessibility list in System Settings and add it back. From 1.0.5 on, updates install themselves.
+
 ---
 
 ## Build from source
@@ -79,9 +83,11 @@ swift run                     # run in dev
 ./Scripts/release.sh          # build, sign, publish a GitHub release, update appcast + cask
 ```
 
-**Stable permissions:** macOS ties Accessibility and Screen Recording to the app's signature. Put the name of a code-signing certificate from your keychain in `.signing-identity` (gitignored); without it builds are ad-hoc signed and you have to re-grant after every build.
+**Stable permissions:** macOS ties Accessibility and Screen Recording to the app's signature. `./Scripts/setup-signing.sh` creates a signing certificate (kept in `.sparkle-keys/signing.p12`) and a keychain for it, and writes its name to `.signing-identity`; without that, builds are ad-hoc signed and you have to re-grant after every build.
 
-**Auto-updates:** releases are signed with an Ed25519 key kept in `.sparkle-keys/private_key` (gitignored, back it up). Its public half is `.sparkle-public-key`. `release.sh` signs the DMG, prepends it to `appcast.xml` and bumps `Casks/tabby.rb`. Releases are cut locally rather than in CI, because CI can't sign with your certificate.
+**Auto-updates:** releases are signed with an Ed25519 key kept in `.sparkle-keys/private_key`. Its public half is `.sparkle-public-key`. `release.sh` signs the DMG, prepends it to `appcast.xml` and bumps `Casks/tabby.rb`. Releases are cut locally rather than in CI, because CI can't sign with your certificate.
+
+**Back up `.sparkle-keys/`.** It is gitignored and holds both secrets. To release from another Mac, copy it into the checkout and run `./Scripts/setup-signing.sh`. Without it, installed copies can never update again.
 
 **Icon and social image:** `./Scripts/make-icon.swift` and `./Scripts/make-og.swift` redraw them from code.
 
