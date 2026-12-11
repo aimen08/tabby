@@ -1,40 +1,47 @@
 import AppKit
 
 /// Regular (Dock-visible) apps in most-recently-used order.
+///
+/// The list itself is read from the system every time it's asked for, so an app can't go
+/// missing or linger because a notification was missed. History only decides the order.
 final class RecentApps {
-    private var pids: [pid_t] = []
+    /// Most recently active first. May hold apps that aren't switchable.
+    private var history: [pid_t] = []
 
     init() {
-        let workspace = NSWorkspace.shared
-        pids = workspace.runningApplications.filter(Self.isSwitchable).map(\.processIdentifier)
-        if let front = workspace.frontmostApplication { moveToFront(front) }
-
-        let center = workspace.notificationCenter
+        // Tabby can start long after everything else: how the windows are stacked is the best
+        // record of what was used last.
+        for window in WindowList.onScreen() where !history.contains(window.pid) {
+            history.append(window.pid)
+        }
+        let center = NSWorkspace.shared.notificationCenter
         center.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] note in
-            if let app = Self.app(in: note) { self?.moveToFront(app) }
+            if let app = Self.app(in: note) { self?.noteActive(app.processIdentifier) }
         }
-        center.addObserver(forName: NSWorkspace.didLaunchApplicationNotification, object: nil, queue: .main) { [weak self] note in
-            guard let self, let app = Self.app(in: note), Self.isSwitchable(app),
-                  !self.pids.contains(app.processIdentifier) else { return }
-            self.pids.append(app.processIdentifier)
-        }
+        // A quit app's pid can be handed to a new one, which mustn't inherit its place.
         center.addObserver(forName: NSWorkspace.didTerminateApplicationNotification, object: nil, queue: .main) { [weak self] note in
-            if let app = Self.app(in: note) { self?.pids.removeAll { $0 == app.processIdentifier } }
+            if let app = Self.app(in: note) { self?.history.removeAll { $0 == app.processIdentifier } }
         }
     }
 
     func ordered() -> [NSRunningApplication] {
-        pids.compactMap(NSRunningApplication.init(processIdentifier:)).filter { !$0.isTerminated && Self.isSwitchable($0) }
+        // The activation notification can still be on its way when ⌥Tab arrives.
+        if let front = NSWorkspace.shared.frontmostApplication { noteActive(front.processIdentifier) }
+        let running = NSWorkspace.shared.runningApplications.filter(Self.isSwitchable)
+        // Apps never active since Tabby started follow the rest, in launch order.
+        func rank(_ index: Int) -> Int {
+            history.firstIndex(of: running[index].processIdentifier) ?? history.count + index
+        }
+        return running.indices.sorted { rank($0) < rank($1) }.map { running[$0] }
     }
 
-    private func moveToFront(_ app: NSRunningApplication) {
-        guard Self.isSwitchable(app) else { return }
-        pids.removeAll { $0 == app.processIdentifier }
-        pids.insert(app.processIdentifier, at: 0)
+    private func noteActive(_ pid: pid_t) {
+        history.removeAll { $0 == pid }
+        history.insert(pid, at: 0)
     }
 
     private static func isSwitchable(_ app: NSRunningApplication) -> Bool {
-        app.activationPolicy == .regular && app != NSRunningApplication.current
+        app.activationPolicy == .regular && !app.isTerminated && app != NSRunningApplication.current
     }
 
     private static func app(in note: Notification) -> NSRunningApplication? {

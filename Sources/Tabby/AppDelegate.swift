@@ -103,8 +103,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         previews.refresh(list) { [weak self] pid, image in
             self?.panel.setPreview(image, for: pid)
         }
-        // Index 0 is the frontmost app, so ⌥Tab lands on the previous one.
-        selected = list.count == 1 ? 0 : (step + list.count) % list.count
+        // ⌥Tab lands on the app used before this one: the second entry, or the first when the
+        // frontmost app isn't listed (a menu bar app's window has focus).
+        let frontIsListed = list[0].processIdentifier == NSWorkspace.shared.frontmostApplication?.processIdentifier
+        selected = step < 0 ? list.count - 1 : (frontIsListed ? 1 : 0) % list.count
         // A quick ⌥Tab tap switches without flashing the panel.
         let work = DispatchWorkItem { [weak self] in
             guard let self, let session = self.session else { return }
@@ -144,7 +146,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // Windows on another Space, minimized, or none at all: plain activation would leave you
         // looking at the current desktop. Opening the app like a Dock click switches to its Space,
         // restores a minimized window, or opens one.
-        if !hasWindowOnCurrentSpace(target), let url = target.bundleURL {
+        let pid = target.processIdentifier
+        if !WindowList.onScreen().contains(where: { $0.pid == pid }), let url = target.bundleURL {
             let config = NSWorkspace.OpenConfiguration()
             config.activates = true
             NSWorkspace.shared.openApplication(at: url, configuration: config)
@@ -152,14 +155,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         target.activate(options: [.activateAllWindows])
         // A background app's activation request can be ignored; Accessibility makes it stick.
-        let element = AXUIElementCreateApplication(target.processIdentifier)
-        AXUIElementSetAttributeValue(element, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
-    }
-
-    private func hasWindowOnCurrentSpace(_ app: NSRunningApplication) -> Bool {
-        let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
-        return windows.contains {
-            ($0[kCGWindowOwnerPID as String] as? pid_t) == app.processIdentifier && ($0[kCGWindowLayer as String] as? Int) == 0
+        // Sent off the main thread: an app that isn't responding would otherwise freeze the
+        // key tap, and every keystroke with it, until the request times out.
+        DispatchQueue.global(qos: .userInteractive).async {
+            let element = AXUIElementCreateApplication(pid)
+            AXUIElementSetAttributeValue(element, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
         }
     }
 

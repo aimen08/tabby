@@ -51,7 +51,7 @@ final class KeyTap {
     /// taps. System hotkeys still fire, so ⌥Tab is registered as one for as long as it
     /// lasts. It's only registered then because otherwise it would beat the tap to ⌥Tab.
     private func checkHealth() {
-        if let tap, !CGEvent.tapIsEnabled(tap: tap) { CGEvent.tapEnable(tap: tap, enable: true) }
+        if let tap, !CGEvent.tapIsEnabled(tap: tap) { reenable() }
         let secure = IsSecureEventInputEnabled()
         if secure, hotKeys.isEmpty {
             for (id, modifiers) in [(UInt32(1), optionKey), (UInt32(2), optionKey | shiftKey)] {
@@ -64,6 +64,14 @@ final class KeyTap {
             hotKeys.forEach { UnregisterEventHotKey($0) }
             hotKeys = []
         }
+    }
+
+    /// The system switches off a tap that answers slowly, and whatever was typed meanwhile
+    /// never arrives. If that included ⌥ going up, the switcher would stay open with nothing
+    /// held, so the release is reported here instead.
+    private func reenable() {
+        if let tap { CGEvent.tapEnable(tap: tap, enable: true) }
+        if isEnabled, !NSEvent.modifierFlags.contains(.option) { _ = handler(.modifierReleased) }
     }
 
     private func installHotKeyHandler() {
@@ -88,7 +96,7 @@ final class KeyTap {
         let pass = Unmanaged.passUnretained(event)
         switch type {
         case .tapDisabledByTimeout, .tapDisabledByUserInput:
-            if let tap { CGEvent.tapEnable(tap: tap, enable: true) }
+            reenable()
             return pass
         case _ where !isEnabled:
             return pass

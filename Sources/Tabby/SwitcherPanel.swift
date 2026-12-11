@@ -84,7 +84,8 @@ final class SwitcherPanel {
         for (i, item) in items.enumerated() { item.isSelected = i == index }
     }
 
-    func setPreview(_ image: NSImage, for pid: pid_t) {
+    /// Nil shows the app's icon instead.
+    func setPreview(_ image: NSImage?, for pid: pid_t) {
         items.first { $0.pid == pid }?.preview = image
     }
 

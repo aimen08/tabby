@@ -21,7 +21,7 @@ Hold ⌥, tap Tab, see every app as a live window preview, let go to switch.
 
 ## Features
 
-- **Live previews**: each app's front window, captured with ScreenCaptureKit, falling back to the app icon
+- **Live previews**: each app's main window, captured with ScreenCaptureKit every time the switcher opens, even when the app is hidden or the window is minimized; an app with no window shows its icon
 - **Most recent first**: apps are ordered by when you last used them, like ⌘Tab
 - **Mouse friendly**: hover a preview to select it; once you've used the mouse, letting go of ⌥ keeps the switcher open until you click a preview (click outside or `esc` to close)
 - **Quit from the switcher**: hover a preview for ✕ (quit) and ⏻ (force quit); the switcher stays open
