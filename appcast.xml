@@ -6,6 +6,19 @@
     <description>A minimal ⌥Tab app switcher for macOS.</description>
     <language>en</language>
     <item>
+      <title>1.0.6</title>
+      <link>https://github.com/aimen08/tabby/releases/tag/v1.0.6</link>
+      <sparkle:informationalUpdate>
+        <sparkle:belowVersion>12</sparkle:belowVersion>
+      </sparkle:informationalUpdate>
+      <pubDate>Sat, 12 Dec 2026 08:23:52 GMT</pubDate>
+      <sparkle:version>17</sparkle:version>
+      <sparkle:shortVersionString>1.0.6</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <description><![CDATA[<p>Quick ⌥Tab switches now skip screen capture. The switcher reuses previews while fresh images load, handles keyboard and mouse changes more reliably, and supports all four arrow keys. Large app lists scroll, and Force Quit asks for confirmation. If you use 1.0.4 or earlier, download Tabby.dmg from the release page, replace Tabby in Applications, then allow Accessibility and Screen Recording again.</p>]]></description>
+      <enclosure url="https://github.com/aimen08/tabby/releases/download/v1.0.6/Tabby.dmg" type="application/octet-stream" sparkle:edSignature="eaLVWNfNUxNoszzQ5A/3cg6SQF4Anjn6Sn5fKc4o172iJofMdvy0wgKEBMLhFpbLuXyPJsBwDmDUH+Dz6GF0Dw==" length="1600230" />
+    </item>
+    <item>
       <title>1.0.5</title>
       <link>https://github.com/aimen08/tabby/releases/tag/v1.0.5</link>
       <sparkle:informationalUpdate>
