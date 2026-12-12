@@ -23,8 +23,8 @@ Hold ⌥, tap Tab, see every app as a live window preview, let go to switch.
 
 - **Live previews**: each app's main window, captured with ScreenCaptureKit every time the switcher opens, even when the app is hidden or the window is minimized; an app with no window shows its icon
 - **Most recent first**: apps are ordered by when you last used them, like ⌘Tab
-- **Mouse friendly**: hover a preview to select it; once you've used the mouse, letting go of ⌥ keeps the switcher open until you click a preview (click outside or `esc` to close)
-- **Quit from the switcher**: hover a preview for ✕ (quit) and ⏻ (force quit); the switcher stays open
+- **Hover a preview** to select it. Releasing ⌥ after hovering keeps the panel open for a click. Use ⌥Tab or an arrow key to resume keyboard selection. Click outside or press `esc` to close.
+- **Quit from the switcher** by hovering over a preview and clicking ✕ (quit) or ⏻ (force quit). Confirm Force Quit on the tile or move away to cancel.
 - **Instant flip**: a quick ⌥Tab tap jumps to your last app without showing the panel
 - **Every Space**: the panel shows on the current desktop and over full-screen apps
 - **Menu bar only**: no Dock icon; the menu shows permission status, pause, launch at login, updates and quit
@@ -36,7 +36,7 @@ Hold ⌥, tap Tab, see every app as a live window preview, let go to switch.
 |------------------------------|---------------|
 | Open switcher / next app     | `⌥Tab`        |
 | Previous app                 | `⌥⇧Tab`       |
-| Move selection               | `←` `→`       |
+| Move selection               | `←` `→` `↑` `↓` |
 | Switch to selected app       | release `⌥`, `↩`, or click |
 | Cancel                       | `esc`         |
 | Quit / force quit an app     | hover a preview, click ✕ / ⏻ |
@@ -77,6 +77,7 @@ Needs Xcode 16+ (Swift 5.9, macOS 14 SDK).
 git clone git@github.com:aimen08/tabby.git
 cd tabby
 
+./Scripts/test.sh             # check navigation, shortcuts and preview scheduling
 swift run                     # run in dev
 ./Scripts/launch.sh           # build dist/Tabby.app and launch it
 ./Scripts/make-dmg.sh         # package dist/Tabby.dmg

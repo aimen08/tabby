@@ -1,6 +1,7 @@
 import AppKit
 
 /// Floating, non-activating HUD showing a grid of window previews.
+@MainActor
 final class SwitcherPanel {
     var onClick: ((Int) -> Void)?
     var onHover: ((Int) -> Void)?
@@ -9,14 +10,15 @@ final class SwitcherPanel {
 
     private let panel: NSPanel
     private let background = NSVisualEffectView()
-    private let grid = NSStackView()
+    private let scroll = NSScrollView()
+    private let grid = GridView()
     private var items: [ItemView] = []
-    /// Where the pointer was when the panel opened. A tile that merely appears under a
-    /// still pointer gets a mouse-entered event too; that must not count as hovering.
-    private var pointerAtOpen: NSPoint?
-
-    private let padding: CGFloat = 16
-    private let spacing: CGFloat = 8
+    private var byPID: [pid_t: ItemView] = [:]
+    private var selected: ItemView?
+    private var hovered: ItemView?
+    private var layout: SwitcherLayout?
+    /// Repositioning a tile under a stationary pointer must not take over keyboard selection.
+    private var pointerAtSelection: NSPoint?
 
     init() {
         panel = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
@@ -26,174 +28,256 @@ final class SwitcherPanel {
         panel.backgroundColor = .clear
         panel.hasShadow = true
         panel.hidesOnDeactivate = false
+        panel.acceptsMouseMovedEvents = true
 
         background.material = .hudWindow
         background.state = .active
         background.wantsLayer = true
         background.layer?.cornerRadius = 20
         background.layer?.masksToBounds = true
-
-        grid.orientation = .vertical
-        grid.alignment = .leading
-        grid.spacing = spacing
-        grid.translatesAutoresizingMaskIntoConstraints = false
-        background.addSubview(grid)
-        NSLayoutConstraint.activate([
-            grid.leadingAnchor.constraint(equalTo: background.leadingAnchor, constant: padding),
-            grid.trailingAnchor.constraint(equalTo: background.trailingAnchor, constant: -padding),
-            grid.topAnchor.constraint(equalTo: background.topAnchor, constant: padding),
-            grid.bottomAnchor.constraint(equalTo: background.bottomAnchor, constant: -padding),
-        ])
+        scroll.drawsBackground = false
+        scroll.verticalScrollElasticity = .none
+        scroll.documentView = grid
+        background.addSubview(scroll)
         panel.contentView = background
     }
 
     var isVisible: Bool { panel.isVisible }
 
+    func columns(for count: Int) -> Int {
+        if isVisible, let layout { return layout.columns }
+        guard let screen = NSScreen.main else { return count }
+        return SwitcherLayout(count: count, screen: screen.visibleFrame.size).columns
+    }
+
     func show(_ apps: [NSRunningApplication], selected: Int, previews: (pid_t) -> NSImage?) {
         guard let screen = NSScreen.main, !apps.isEmpty else { return }
-        grid.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        let frame = screen.visibleFrame
+        let layout = SwitcherLayout(count: apps.count, screen: frame.size)
+        self.layout = layout
+        let padding = SwitcherLayout.padding
+        let size = NSSize(width: layout.viewport.width + padding * 2, height: layout.viewport.height + padding * 2)
+        panel.setFrame(NSRect(x: floor(frame.midX - size.width / 2), y: floor(frame.midY - size.height / 2),
+                              width: size.width, height: size.height), display: false)
+        scroll.frame = NSRect(x: padding, y: padding, width: layout.viewport.width, height: layout.viewport.height)
+        grid.frame.size = layout.content
 
-        let (width, columns) = layout(count: apps.count, in: screen.visibleFrame.size)
+        // The order changes on almost every opening, but most views can simply move.
+        let pids = Set(apps.map(\.processIdentifier))
+        for pid in byPID.keys where !pids.contains(pid) { discard(pid) }
         items = apps.enumerated().map { index, app in
-            let item = ItemView(app: app, width: width, preview: previews(app.processIdentifier))
-            item.onClick = { [weak self] in self?.onClick?(index) }
-            item.onHover = { [weak self] in
-                guard let self, NSEvent.mouseLocation != self.pointerAtOpen else { return }
-                self.onHover?(index)
-            }
-            item.onQuit = { [weak self] in self?.onQuit?(app) }
-            item.onForceQuit = { [weak self] in self?.onForceQuit?(app) }
+            let pid = app.processIdentifier
+            let item = byPID[pid] ?? makeItem(app)
+            item.index = index
+            item.frame = layout.frame(at: index)
+            item.setPreview(previews(pid))
             return item
         }
-        for start in stride(from: 0, to: items.count, by: columns) {
-            let row = NSStackView(views: Array(items[start..<min(start + columns, items.count)]))
-            row.spacing = spacing
-            grid.addArrangedSubview(row)
-        }
-        select(selected)
-        if !panel.isVisible { pointerAtOpen = NSEvent.mouseLocation }
-
-        let size = background.fittingSize
-        let frame = screen.visibleFrame
-        panel.setFrame(NSRect(x: frame.midX - size.width / 2, y: frame.midY - size.height / 2,
-                              width: size.width, height: size.height), display: true)
+        if !isVisible { grid.scroll(.zero) }
+        selectFromKeyboard(selected)
         panel.orderFrontRegardless()
     }
 
-    func select(_ index: Int) {
-        for (i, item) in items.enumerated() { item.isSelected = i == index }
+    private func makeItem(_ app: NSRunningApplication) -> ItemView {
+        let item = ItemView(app: app)
+        item.onClick = { [weak self] in self?.onClick?($0.index) }
+        item.onHover = { [weak self] item in
+            guard let self, self.isVisible, self.hovered !== item,
+                  NSEvent.mouseLocation != self.pointerAtSelection else { return }
+            self.pointerAtSelection = nil
+            self.hovered?.showControls(false)
+            self.hovered = item
+            item.showControls(true)
+            self.onHover?(item.index)
+        }
+        item.onExit = { [weak self] item in
+            guard let self, self.hovered === item else { return }
+            item.showControls(false)
+            self.hovered = nil
+        }
+        item.onQuit = { [weak self] in self?.onQuit?(app) }
+        item.onForceQuit = { [weak self] in self?.onForceQuit?(app) }
+        byPID[app.processIdentifier] = item
+        grid.addSubview(item)
+        return item
     }
 
-    /// Nil shows the app's icon instead.
+    func discard(_ pid: pid_t) {
+        guard let item = byPID.removeValue(forKey: pid) else { return }
+        item.removeFromSuperview()
+        items.removeAll { $0 === item }
+        if selected === item { selected = nil }
+        if hovered === item { hovered = nil }
+    }
+
+    func selectFromKeyboard(_ index: Int) {
+        pointerAtSelection = NSEvent.mouseLocation
+        hovered?.showControls(false)
+        hovered = nil
+        select(index)
+        if let selected, grid.frame.height > scroll.contentSize.height {
+            grid.scrollToVisible(selected.frame)
+        }
+    }
+
+    func select(_ index: Int) {
+        guard items.indices.contains(index), items[index] !== selected else { return }
+        selected?.isSelected = false
+        selected = items[index]
+        selected?.isSelected = true
+    }
+
     func setPreview(_ image: NSImage?, for pid: pid_t) {
-        items.first { $0.pid == pid }?.preview = image
+        byPID[pid]?.setPreview(image)
     }
 
     func hide() {
         panel.orderOut(nil)
-    }
-
-    /// Largest tile width (and matching column count) that fits every app on screen.
-    private func layout(count: Int, in screen: NSSize) -> (width: CGFloat, columns: Int) {
-        let maxWidth = screen.width * 0.9 - padding * 2
-        let maxHeight = screen.height * 0.85 - padding * 2
-        var width: CGFloat = 240
-        while true {
-            let columns = max(1, min(count, Int((maxWidth + spacing) / (width + spacing))))
-            let rows = (count + columns - 1) / columns
-            let height = CGFloat(rows) * (ItemView.height(forWidth: width) + spacing) - spacing
-            if height <= maxHeight || width <= 80 { return (width, columns) }
-            width -= 10
-        }
+        hovered?.showControls(false)
+        hovered = nil
     }
 }
 
-private final class ItemView: NSView {
-    static let titleHeight: CGFloat = 22
-    static func height(forWidth width: CGFloat) -> CGFloat { width * 0.625 + titleHeight + 12 }
+private final class GridView: NSView {
+    override var isFlipped: Bool { true }
+}
 
-    let pid: pid_t
-    var onClick: (() -> Void)?
-    var onHover: (() -> Void)?
+private final class ItemView: NSView {
+    override var isFlipped: Bool { true }
+    var index = 0
+    var onClick: ((ItemView) -> Void)?
+    var onHover: ((ItemView) -> Void)?
+    var onExit: ((ItemView) -> Void)?
     var onQuit: (() -> Void)?
     var onForceQuit: (() -> Void)?
     var isSelected = false {
         didSet {
-            layer?.backgroundColor = isSelected ? NSColor.white.withAlphaComponent(0.18).cgColor : nil
-            label.textColor = isSelected ? .labelColor : .secondaryLabelColor
+            needsDisplay = true
+            setAccessibilitySelected(isSelected)
         }
-    }
-    var preview: NSImage? {
-        didSet { thumbnail.image = preview ?? icon }
     }
 
     private let icon: NSImage?
     private let thumbnail = NSImageView()
+    private let smallIcon = NSImageView()
     private let label: NSTextField
-    private let buttons = NSStackView()
+    // Keyboard-only sessions never need the hover controls.
+    private lazy var quit = TileButton(symbol: "xmark.circle.fill", tint: .secondaryLabelColor,
+                                       help: "Quit \(label.stringValue)")
+    private lazy var forceQuit = TileButton(symbol: "power.circle.fill", tint: .systemRed,
+                                            help: "Force Quit \(label.stringValue)…")
+    private lazy var warning = NSTextField(wrappingLabelWithString: "Unsaved changes will be lost.")
+    private lazy var confirm = NSButton()
+    private var showingControls = false
 
-    init(app: NSRunningApplication, width: CGFloat, preview: NSImage?) {
-        pid = app.processIdentifier
+    init(app: NSRunningApplication) {
+        let name = app.localizedName ?? "App"
         icon = app.icon
-        label = NSTextField(labelWithString: app.localizedName ?? "")
+        label = NSTextField(labelWithString: name)
         super.init(frame: .zero)
         wantsLayer = true
         layer?.cornerRadius = 12
-        setAccessibilityLabel(app.localizedName)
+        layer?.cornerCurve = .continuous
+        setAccessibilityLabel(name)
+        setAccessibilityRole(.button)
+        setAccessibilityElement(true)
 
         thumbnail.imageScaling = .scaleProportionallyUpOrDown
-        thumbnail.image = preview ?? icon
-        let smallIcon = NSImageView(image: app.icon ?? NSImage())
+        smallIcon.image = icon
+        smallIcon.imageScaling = .scaleProportionallyUpOrDown
         label.font = .systemFont(ofSize: 12, weight: .medium)
         label.lineBreakMode = .byTruncatingTail
-        label.textColor = .secondaryLabelColor
-        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        label.textColor = .labelColor
 
-        // Shown on hover: quit politely (the app may ask to save) or kill it outright.
-        buttons.orientation = .horizontal
-        buttons.spacing = 4
-        buttons.isHidden = true
-        buttons.addArrangedSubview(TileButton(symbol: "xmark.circle.fill", tint: NSColor(white: 0.45, alpha: 1),
-                                              help: "Quit \(app.localizedName ?? "app")") { [weak self] in self?.onQuit?() })
-        buttons.addArrangedSubview(TileButton(symbol: "power.circle.fill", tint: .systemRed,
-                                              help: "Force Quit \(app.localizedName ?? "app")") { [weak self] in self?.onForceQuit?() })
+        for view in [thumbnail, smallIcon, label] { addSubview(view) }
+    }
 
-        for view in [thumbnail, smallIcon, label, buttons] {
-            view.translatesAutoresizingMaskIntoConstraints = false
-            addSubview(view)
-        }
-        NSLayoutConstraint.activate([
-            widthAnchor.constraint(equalToConstant: width),
-            heightAnchor.constraint(equalToConstant: Self.height(forWidth: width)),
-            smallIcon.topAnchor.constraint(equalTo: topAnchor, constant: 6),
-            smallIcon.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
-            smallIcon.widthAnchor.constraint(equalToConstant: 18),
-            smallIcon.heightAnchor.constraint(equalToConstant: 18),
-            label.centerYAnchor.constraint(equalTo: smallIcon.centerYAnchor),
-            label.leadingAnchor.constraint(equalTo: smallIcon.trailingAnchor, constant: 6),
-            label.trailingAnchor.constraint(lessThanOrEqualTo: buttons.leadingAnchor, constant: -4),
-            buttons.centerYAnchor.constraint(equalTo: smallIcon.centerYAnchor),
-            buttons.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
-            thumbnail.topAnchor.constraint(equalTo: topAnchor, constant: Self.titleHeight + 4),
-            thumbnail.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
-            thumbnail.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
-            thumbnail.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -6),
-        ])
+    private func installControls() {
+        quit.handler = { [weak self] in self?.onQuit?() }
+        forceQuit.handler = { [weak self] in self?.askToForceQuit() }
+        warning.alignment = .center
+        warning.font = .systemFont(ofSize: 12)
+        confirm.title = "Force Quit"
+        confirm.controlSize = .small
+        confirm.bezelStyle = .rounded
+        confirm.hasDestructiveAction = true
+        confirm.toolTip = "Force quit \(label.stringValue) and lose unsaved changes"
+        confirm.setAccessibilityLabel(confirm.toolTip)
+        confirm.target = self
+        confirm.action = #selector(confirmForceQuit)
+        for view in [quit, forceQuit, confirm, warning] { addSubview(view) }
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
+    override var wantsUpdateLayer: Bool { true }
+    override func updateLayer() {
+        layer?.backgroundColor = isSelected ? NSColor.controlAccentColor.withAlphaComponent(0.22).cgColor : nil
+        layer?.borderWidth = isSelected ? 2 : 0
+        layer?.borderColor = NSColor.controlAccentColor.cgColor
+    }
+
+    override func layout() {
+        super.layout()
+        let width = bounds.width
+        smallIcon.frame = NSRect(x: 9, y: 6, width: 18, height: 18)
+        let trailing: CGFloat = showingControls && !quit.isHidden ? 54 : 9
+        label.frame = NSRect(x: 33, y: 7, width: max(0, width - 33 - trailing), height: 17)
+        label.toolTip = label.intrinsicContentSize.width > label.frame.width ? label.stringValue : nil
+        thumbnail.frame = NSRect(x: 7, y: 28, width: width - 14, height: bounds.height - 35)
+        guard showingControls else { return }
+        quit.frame = NSRect(x: width - 50, y: 5, width: 20, height: 20)
+        forceQuit.frame = NSRect(x: width - 27, y: 5, width: 20, height: 20)
+        let center = floor(thumbnail.frame.midY)
+        warning.frame = NSRect(x: 8, y: center - 31, width: width - 16, height: 32)
+        confirm.frame = NSRect(x: floor(width / 2) - 48, y: center + 5, width: 96, height: 26)
+    }
+
+    func setPreview(_ image: NSImage?) {
+        let next = image ?? icon
+        if thumbnail.image !== next { thumbnail.image = next }
+    }
+
+    func showControls(_ visible: Bool) {
+        showingControls = visible
+        if quit.superview == nil { installControls() }
+        quit.isHidden = !visible
+        forceQuit.isHidden = !visible
+        confirm.isHidden = true
+        warning.isHidden = true
+        thumbnail.isHidden = false
+        needsLayout = true
+    }
+
+    private func askToForceQuit() {
+        quit.isHidden = true
+        forceQuit.isHidden = true
+        // Keep confirmation away from the original button so a double click is safe.
+        thumbnail.isHidden = true
+        warning.isHidden = false
+        confirm.isHidden = false
+        needsLayout = true
+    }
+
+    @objc private func confirmForceQuit() {
+        showControls(true)
+        onForceQuit?()
+    }
+
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
-    /// The whole tile is one click target, except the quit buttons. Otherwise the preview
-    /// image takes the click and, in a background panel, drops it.
     override func hitTest(_ point: NSPoint) -> NSView? {
         guard let hit = super.hitTest(point) else { return nil }
-        return hit.isDescendant(of: buttons) ? hit : self
+        return hit is NSButton ? hit : self
+    }
+
+    override func accessibilityPerformPress() -> Bool {
+        onClick?(self)
+        return true
     }
 
     override func mouseDown(with event: NSEvent) {
-        onClick?()
+        if thumbnail.isHidden { showControls(true) } else { onClick?(self) }
     }
 
     override func updateTrackingAreas() {
@@ -203,25 +287,18 @@ private final class ItemView: NSView {
                                        owner: self))
     }
 
-    override func mouseEntered(with event: NSEvent) {
-        buttons.isHidden = false
-        onHover?()
-    }
-    override func mouseExited(with event: NSEvent) { buttons.isHidden = true }
-
-    /// Covers the tile that was already under the pointer: it selects once the mouse moves.
-    override func mouseMoved(with event: NSEvent) { onHover?() }
+    override func mouseEntered(with event: NSEvent) { onHover?(self) }
+    override func mouseMoved(with event: NSEvent) { onHover?(self) }
+    override func mouseExited(with event: NSEvent) { onExit?(self) }
 }
 
 /// Small round icon button that works in the non-activating panel.
 private final class TileButton: NSButton {
-    private let handler: () -> Void
+    var handler: (() -> Void)?
 
-    init(symbol: String, tint: NSColor, help: String, handler: @escaping () -> Void) {
-        self.handler = handler
+    init(symbol: String, tint: NSColor, help: String) {
         super.init(frame: .zero)
-        // A filled SF Symbol circle: white glyph on the tint colour.
-        let config = NSImage.SymbolConfiguration(pointSize: 15, weight: .regular)
+        let config = NSImage.SymbolConfiguration(pointSize: 16, weight: .regular)
             .applying(.init(paletteColors: [.white, tint]))
         image = NSImage(systemSymbolName: symbol, accessibilityDescription: help)?.withSymbolConfiguration(config)
         isBordered = false
@@ -230,13 +307,9 @@ private final class TileButton: NSButton {
         setAccessibilityLabel(help)
         target = self
         action = #selector(fire)
-        translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([widthAnchor.constraint(equalToConstant: 18), heightAnchor.constraint(equalToConstant: 18)])
     }
 
     required init?(coder: NSCoder) { fatalError() }
-
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-
-    @objc private func fire() { handler() }
+    @objc private func fire() { handler?() }
 }

@@ -11,7 +11,8 @@ final class RecentApps {
     init() {
         // Tabby can start long after everything else: how the windows are stacked is the best
         // record of what was used last.
-        for window in WindowList.onScreen() where !history.contains(window.pid) {
+        var seen = Set<pid_t>()
+        for window in WindowList.onScreen() where seen.insert(window.pid).inserted {
             history.append(window.pid)
         }
         let center = NSWorkspace.shared.notificationCenter
@@ -24,18 +25,23 @@ final class RecentApps {
         }
     }
 
-    func ordered() -> [NSRunningApplication] {
+    func ordered(front: NSRunningApplication?) -> [NSRunningApplication] {
         // The activation notification can still be on its way when ⌥Tab arrives.
-        if let front = NSWorkspace.shared.frontmostApplication { noteActive(front.processIdentifier) }
-        let running = NSWorkspace.shared.runningApplications.filter(Self.isSwitchable)
-        // Apps never active since Tabby started follow the rest, in launch order.
-        func rank(_ index: Int) -> Int {
-            history.firstIndex(of: running[index].processIdentifier) ?? history.count + index
+        if let front { noteActive(front.processIdentifier) }
+        // Walk history once, then append the unranked apps in their original order.
+        var remaining: [pid_t: NSRunningApplication] = [:]
+        var launchOrder: [pid_t] = []
+        for app in NSWorkspace.shared.runningApplications where Self.isSwitchable(app) {
+            let pid = app.processIdentifier
+            guard pid > 0 else { continue }
+            remaining[pid] = app
+            launchOrder.append(pid)
         }
-        return running.indices.sorted { rank($0) < rank($1) }.map { running[$0] }
+        return (history + launchOrder).compactMap { remaining.removeValue(forKey: $0) }
     }
 
     private func noteActive(_ pid: pid_t) {
+        guard history.first != pid else { return }
         history.removeAll { $0 == pid }
         history.insert(pid, at: 0)
     }

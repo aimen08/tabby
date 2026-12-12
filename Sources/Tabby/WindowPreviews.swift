@@ -1,16 +1,29 @@
 import AppKit
-import ScreenCaptureKit
+@preconcurrency import ScreenCaptureKit
 
 /// Captures a thumbnail of each app's main window. Requires Screen Recording permission.
 ///
 /// A preview is either captured now or absent: every refresh re-captures every app, hidden
 /// and minimized windows included, and an app with nothing to capture gets no preview rather
 /// than an old one.
+@MainActor
 final class WindowPreviews {
+    /// List windows once and start individual captures as slots free up.
+    typealias Request = @Sendable () async -> NSImage?
+    typealias Requests = @Sendable (Set<pid_t>) async -> [pid_t: Request]
+    private let hasAccess: () -> Bool
+    private let requests: Requests
+
+    init(hasAccess: @escaping () -> Bool = CGPreflightScreenCaptureAccess,
+         requests: @escaping Requests = { await WindowPreviews.requestsForApps($0) }) {
+        self.hasAccess = hasAccess
+        self.requests = requests
+    }
+
     /// The last refresh's images, shown only for the instant before fresh ones arrive.
     private var cache: [pid_t: NSImage] = [:]
-    /// Counts refreshes, so a slow capture from an earlier one can't overwrite a newer one.
-    private var generation = 0
+    private var refreshTask: Task<Void, Never>?
+    private var activePIDs = Set<pid_t>()
 
     /// A finished capture on its way back to the main thread. Older SDKs don't mark NSImage
     /// as Sendable; this one is never touched again by the task that made it.
@@ -19,29 +32,61 @@ final class WindowPreviews {
         let image: NSImage?
     }
 
-    private static let maxPixelWidth: CGFloat = 640
+    private static let simultaneousCaptures = 4
+    private nonisolated static let maxPixelWidth: CGFloat = 640
+    private nonisolated static let maxPixelHeight: CGFloat = 400
     /// Windows tried per app before settling for no preview.
-    private static let maxAttempts = 3
+    private nonisolated static let maxAttempts = 3
 
     func cached(_ pid: pid_t) -> NSImage? { cache[pid] }
 
-    /// Captures fresh previews. `update` is called on the main thread once per app, with nil
-    /// when the app has no window to show.
-    func refresh(_ apps: [NSRunningApplication], update: @escaping (pid_t, NSImage?) -> Void) {
-        guard CGPreflightScreenCaptureAccess() else { return }
-        let pids = apps.map(\.processIdentifier)
-        cache = cache.filter { pids.contains($0.key) }
-        generation += 1
-        let generation = generation
-        Task { @MainActor [weak self] in
-            let candidates = await Self.candidates()
+    func cancel() {
+        refreshTask?.cancel()
+        refreshTask = nil
+        activePIDs.removeAll()
+    }
+
+    func discard(_ pid: pid_t) {
+        activePIDs.remove(pid)
+        cache[pid] = nil
+    }
+
+    /// Refresh the selected app first, then fill in the grid in reading order.
+    /// A screenshot already in flight can finish after cancellation. Never publish it.
+    func refresh(_ pids: [pid_t], selected: Int, update: @escaping (pid_t, NSImage?) -> Void) {
+        cancel()
+        guard hasAccess(), pids.indices.contains(selected) else {
+            cache.removeAll()
+            return
+        }
+        var pids = pids
+        pids.insert(pids.remove(at: selected), at: 0)
+        activePIDs = Set(pids)
+        cache = cache.filter { activePIDs.contains($0.key) }
+        refreshTask = Task { @MainActor [weak self, requests, activePIDs] in
+            guard !Task.isCancelled else { return }
+            let captures = await requests(activePIDs)
+            guard !Task.isCancelled else { return }
             await withTaskGroup(of: Capture.self) { group in
-                for pid in pids {
-                    let windows = candidates[pid] ?? []
-                    group.addTask { Capture(pid: pid, image: await Self.capture(firstOf: windows)) }
-                }
-                for await result in group {
-                    guard let self, generation == self.generation else { return }
+                var pending = pids.makeIterator()
+                var inFlight = 0
+                while !Task.isCancelled {
+                    while inFlight < Self.simultaneousCaptures, let pid = pending.next() {
+                        guard self?.activePIDs.contains(pid) == true else { continue }
+                        guard let capture = captures[pid] else {
+                            self?.cache[pid] = nil
+                            update(pid, nil)
+                            continue
+                        }
+                        group.addTask {
+                            guard !Task.isCancelled else { return Capture(pid: pid, image: nil) }
+                            return Capture(pid: pid, image: await capture())
+                        }
+                        inFlight += 1
+                    }
+                    guard let result = await group.next(), !Task.isCancelled else { return }
+                    inFlight -= 1
+                    guard let self, self.activePIDs.contains(result.pid) else { continue }
                     self.cache[result.pid] = result.image
                     update(result.pid, result.image)
                 }
@@ -49,17 +94,19 @@ final class WindowPreviews {
         }
     }
 
-    /// Each app's windows worth previewing, best first.
-    private static func candidates() async -> [pid_t: [SCWindow]] {
+    /// Rank the candidate windows once, but defer taking their screenshots.
+    private nonisolated static func requestsForApps(_ pids: Set<pid_t>) async -> [pid_t: Request] {
         var depth: [CGWindowID: Int] = [:]
         for (index, window) in WindowList.onScreen().enumerated() { depth[window.id] = index }
         var byApp: [pid_t: [SCWindow]] = [:]
         do {
             let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: false)
+            guard !Task.isCancelled else { return [:] }
             for window in content.windows where window.windowLayer == 0 && window.frame.width > 120 && window.frame.height > 80 {
-                if let pid = window.owningApplication?.processID { byApp[pid, default: []].append(window) }
+                if let pid = window.owningApplication?.processID, pids.contains(pid) { byApp[pid, default: []].append(window) }
             }
         } catch {
+            guard !Task.isCancelled else { return [:] }
             NSLog("Tabby: couldn't list windows for previews: \(error.localizedDescription)")
         }
         return byApp.mapValues { windows in
@@ -74,22 +121,24 @@ final class WindowPreviews {
                 if let depth = depth[window.windowID] { return (incidental, 0, CGFloat(depth)) }
                 return (incidental, 1, -area(window))
             }
-            return windows.sorted { rank($0) < rank($1) }
+            let sorted = windows.sorted { rank($0) < rank($1) }
+            return { await capture(firstOf: sorted) }
         }
     }
 
     /// The first of an app's windows that captures with something in it.
-    private static func capture(firstOf windows: [SCWindow]) async -> NSImage? {
+    private nonisolated static func capture(firstOf windows: [SCWindow]) async -> NSImage? {
         for window in windows.prefix(maxAttempts) {
+            guard !Task.isCancelled else { return nil }
             let config = SCStreamConfiguration()
-            let scale = min(2, maxPixelWidth / window.frame.width)
-            config.width = Int(window.frame.width * scale)
-            config.height = Int(window.frame.height * scale)
+            let scale = min(2, maxPixelWidth / window.frame.width, maxPixelHeight / window.frame.height)
+            config.width = max(1, Int(window.frame.width * scale))
+            config.height = max(1, Int(window.frame.height * scale))
             config.showsCursor = false
             config.ignoreShadowsSingleWindow = true
             let filter = SCContentFilter(desktopIndependentWindow: window)
             guard let image = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config),
-                  !isBlank(image) else { continue }
+                  !Task.isCancelled, !isBlank(image) else { continue }
             return NSImage(cgImage: image, size: window.frame.size)
         }
         return nil
@@ -97,7 +146,7 @@ final class WindowPreviews {
 
     /// True for a capture that is mostly transparent. Apps keep invisible helper windows
     /// around, and those would otherwise stand in when the real window is closed.
-    private static func isBlank(_ image: CGImage) -> Bool {
+    private nonisolated static func isBlank(_ image: CGImage) -> Bool {
         let side = 24
         guard let context = CGContext(data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: side * 4,
                                       space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),

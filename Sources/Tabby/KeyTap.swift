@@ -3,12 +3,22 @@ import Carbon
 
 /// Global keyboard tap for ⌥Tab. Requires Accessibility permission.
 final class KeyTap {
-    enum Action { case next, previous, left, right, confirm, cancel, modifierReleased }
+    enum Action { case next, previous, left, right, up, down, confirm, cancel, modifierReleased }
 
     /// Return true to swallow the event.
     private let handler: (Action) -> Bool
     /// When false, every event passes through untouched.
-    var isEnabled = true
+    var isEnabled = true {
+        didSet {
+            if !isEnabled {
+                swallowed.removeAll()
+                awaitingRelease = false
+            }
+            if tap != nil { checkHealth() }
+        }
+    }
+    private var awaitingRelease = false
+    private var swallowed = Set<Int64>()
     private var tap: CFMachPort?
     private var watchdog: Timer?
     /// ⌥Tab / ⌥⇧Tab as system hotkeys, registered only while secure input is on.
@@ -17,7 +27,7 @@ final class KeyTap {
 
     private enum Key {
         static let tab: Int64 = 48, escape: Int64 = 53, enter: Int64 = 36
-        static let left: Int64 = 123, right: Int64 = 124
+        static let left: Int64 = 123, right: Int64 = 124, down: Int64 = 125, up: Int64 = 126
     }
 
     init(handler: @escaping (Action) -> Bool) {
@@ -40,6 +50,7 @@ final class KeyTap {
         CFRunLoopAddSource(CFRunLoopGetMain(), CFMachPortCreateRunLoopSource(nil, tap, 0), .commonModes)
         CGEvent.tapEnable(tap: tap, enable: true)
         installHotKeyHandler()
+        checkHealth()
         watchdog = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in self?.checkHealth() }
         return true
     }
@@ -52,7 +63,9 @@ final class KeyTap {
     /// lasts. It's only registered then because otherwise it would beat the tap to ⌥Tab.
     private func checkHealth() {
         if let tap, !CGEvent.tapIsEnabled(tap: tap) { reenable() }
-        let secure = IsSecureEventInputEnabled()
+        // Secure input can hide the release, or deliver it before the hotkey.
+        if awaitingRelease, !NSEvent.modifierFlags.contains(.option) { optionReleased() }
+        let secure = isEnabled && IsSecureEventInputEnabled()
         if secure, hotKeys.isEmpty {
             for (id, modifiers) in [(UInt32(1), optionKey), (UInt32(2), optionKey | shiftKey)] {
                 var ref: EventHotKeyRef?
@@ -70,16 +83,26 @@ final class KeyTap {
     /// never arrives. If that included ⌥ going up, the switcher would stay open with nothing
     /// held, so the release is reported here instead.
     private func reenable() {
+        swallowed.removeAll()
         if let tap { CGEvent.tapEnable(tap: tap, enable: true) }
-        if isEnabled, !NSEvent.modifierFlags.contains(.option) { _ = handler(.modifierReleased) }
+        if !NSEvent.modifierFlags.contains(.option) { optionReleased() }
+    }
+
+    private func optionReleased() {
+        guard awaitingRelease else { return }
+        awaitingRelease = false
+        _ = handler(.modifierReleased)
     }
 
     private func installHotKeyHandler() {
         var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
         InstallEventHandler(GetApplicationEventTarget(), { _, event, userData in
             var hotKeyID = EventHotKeyID()
-            GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID),
-                              nil, MemoryLayout<EventHotKeyID>.size, nil, &hotKeyID)
+            guard GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID),
+                                    nil, MemoryLayout<EventHotKeyID>.size, nil, &hotKeyID) == noErr,
+                  hotKeyID.signature == 0x5442_4259, hotKeyID.id == 1 || hotKeyID.id == 2 else {
+                return OSStatus(eventNotHandledErr)
+            }
             let keyTap = Unmanaged<KeyTap>.fromOpaque(userData!).takeUnretainedValue()
             keyTap.hotKeyPressed(hotKeyID.id == 2 ? .previous : .next)
             return noErr
@@ -87,12 +110,10 @@ final class KeyTap {
     }
 
     private func hotKeyPressed(_ action: Action) {
-        // Modifier changes still reach the tap under secure input, so releasing ⌥
-        // commits the switch as usual.
-        if isEnabled { _ = handler(action) }
+        if isEnabled, handler(action) { awaitingRelease = true }
     }
 
-    private func process(_ type: CGEventType, _ event: CGEvent) -> Unmanaged<CGEvent>? {
+    func process(_ type: CGEventType, _ event: CGEvent) -> Unmanaged<CGEvent>? {
         let pass = Unmanaged.passUnretained(event)
         switch type {
         case .tapDisabledByTimeout, .tapDisabledByUserInput:
@@ -102,13 +123,23 @@ final class KeyTap {
             return pass
         case .flagsChanged:
             // Observe only: never swallow modifier changes.
-            if !event.flags.contains(.maskAlternate) { _ = handler(.modifierReleased) }
+            if !event.flags.contains(.maskAlternate) { optionReleased() }
             return pass
-        case .keyDown, .keyUp:
-            guard let action = action(for: event) else { return pass }
-            // Swallow the matching keyUp too, so the app underneath never sees a stray Tab.
-            if type == .keyUp { return isOptionTab(event) ? nil : pass }
-            return handler(action) ? nil : pass
+        case .keyUp:
+            // Option may have gone up first. Match the actual keyDown we handled,
+            // even after the session ended or the modifiers changed.
+            let key = event.getIntegerValueField(.keyboardEventKeycode)
+            return swallowed.remove(key) != nil ? nil : pass
+        case .keyDown:
+            let key = event.getIntegerValueField(.keyboardEventKeycode)
+            let repeating = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
+            if !repeating { swallowed.remove(key) }
+            guard let action = action(for: event), handler(action) else {
+                return swallowed.contains(key) ? nil : pass
+            }
+            if event.flags.contains(.maskAlternate) { awaitingRelease = true }
+            swallowed.insert(key)
+            return nil
         default:
             return pass
         }
@@ -128,6 +159,8 @@ final class KeyTap {
         case Key.enter: return .confirm
         case Key.left: return .left
         case Key.right: return .right
+        case Key.up: return .up
+        case Key.down: return .down
         default: return nil
         }
     }
