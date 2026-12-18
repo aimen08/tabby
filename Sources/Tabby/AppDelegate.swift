@@ -13,16 +13,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     // Current switching session: a snapshot of apps taken when ⌥Tab is first pressed.
     private final class Session {
-        var apps: [NSRunningApplication]
+        var targets: [SwitchTarget]
         var selection: SwitcherSelection
 
         init(apps: [NSRunningApplication], front: NSRunningApplication?, reverse: Bool) {
-            self.apps = apps
+            targets = apps.map { SwitchTarget(app: $0) }
             selection = SwitcherSelection(count: apps.count, frontIsListed: apps.first == front, reverse: reverse)
         }
     }
     private var session: Session?
-    private var showWork: DispatchWorkItem?
+    private var focusTask: Task<Void, Never>?
+    private var showTask: Task<Void, Never>?
     private var outsideClickMonitor: Any?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -31,7 +32,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self?.commit(index)
         }
         panel.onHover = { [weak self] index in
-            guard let self, let session = self.session, session.apps.indices.contains(index) else { return }
+            guard let self, let session = self.session, session.targets.indices.contains(index) else { return }
             session.selection.hover(index)
             self.panel.select(index)
         }
@@ -82,7 +83,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return begin(reverse: action == .previous)
         }
 
-        let count = session.apps.count
+        let count = session.targets.count
         switch action {
         case .next, .previous, .left, .right:
             session.selection.move(by: action == .next || action == .right ? 1 : -1, count: count)
@@ -105,44 +106,65 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let front = NSWorkspace.shared.frontmostApplication
         let list = apps.ordered(front: front)
         guard !list.isEmpty else { return false }
+        focusTask?.cancel()
         session = Session(apps: list, front: front, reverse: reverse)
         // Quick flips need neither a panel nor any screen capture work.
-        let work = DispatchWorkItem { [weak self] in
+        showTask = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(120)) } catch { return }
             guard let self, let session = self.session else { return }
-            let selected = session.selection.index
-            self.previews.refresh(session.apps.map(\.processIdentifier), selected: selected) { [weak self] pid, image in
-                self?.panel.setPreview(image, for: pid)
+            let targets = await WindowList.targets(for: session.targets.map(\.app))
+            guard !Task.isCancelled, session === self.session else { return }
+            // Navigation and app quits may have occurred during window discovery.
+            let selectedApp = session.targets[session.selection.index].app
+            let remaining = Set(session.targets.map { $0.key.pid })
+            session.targets = targets.filter { remaining.contains($0.key.pid) }
+            guard !session.targets.isEmpty else { return self.end() }
+            let selected = session.targets.firstIndex { $0.app == selectedApp } ?? 0
+            session.selection = SwitcherSelection(index: selected)
+            self.previews.refresh(session.targets.map(\.key), selected: selected) { [weak self] key, image in
+                self?.panel.setPreview(image, for: key)
             }
-            self.panel.show(session.apps, selected: selected, previews: self.previews.cached)
+            self.panel.show(session.targets, selected: selected, previews: self.previews.cached)
         }
-        showWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: work)
         return true
     }
 
     private func commit(_ index: Int) {
-        guard let session, session.apps.indices.contains(index) else { return end() }
-        let target = session.apps[index]
+        guard let session, session.targets.indices.contains(index) else { return end() }
+        let target = session.targets[index]
         end()
-        if !target.isTerminated { activate(target) }
+        guard !target.app.isTerminated else { return }
+        if target.number != nil {
+            focusTask = Task(priority: .userInitiated) { [weak self] in
+                let raised = await WindowFocus.activate(target)
+                guard !raised, !Task.isCancelled, !target.app.isTerminated else { return }
+                self?.activate(target.app)
+            }
+        } else {
+            activate(target.app)
+        }
     }
 
     /// Drops an app that quit while the switcher is open, keeping the selection in place.
     private func removeFromSession(_ pid: pid_t) {
         previews.discard(pid)
         panel.discard(pid)
-        guard let session, let index = session.apps.firstIndex(where: { $0.processIdentifier == pid }) else { return }
-        session.apps.remove(at: index)
-        guard !session.apps.isEmpty else { return end() }
-        session.selection.removed(at: index, remaining: session.apps.count)
+        guard let session else { return }
+        let indices = session.targets.indices.filter { session.targets[$0].key.pid == pid }
+        guard !indices.isEmpty else { return }
+        for index in indices.reversed() {
+            session.targets.remove(at: index)
+            guard !session.targets.isEmpty else { return end() }
+            session.selection.removed(at: index, remaining: session.targets.count)
+        }
         if panel.isVisible {
-            panel.show(session.apps, selected: session.selection.index, previews: previews.cached)
+            panel.show(session.targets, selected: session.selection.index, previews: previews.cached)
         }
     }
 
     private func end() {
-        showWork?.cancel()
-        showWork = nil
+        showTask?.cancel()
+        showTask = nil
         previews.cancel()
         session = nil
         if panel.isVisible { panel.hide() }

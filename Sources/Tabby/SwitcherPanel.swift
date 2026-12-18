@@ -13,7 +13,7 @@ final class SwitcherPanel {
     private let scroll = NSScrollView()
     private let grid = GridView()
     private var items: [ItemView] = []
-    private var byPID: [pid_t: ItemView] = [:]
+    private var byWindow: [WindowKey: ItemView] = [:]
     private var selected: ItemView?
     private var hovered: ItemView?
     private var layout: SwitcherLayout?
@@ -50,10 +50,10 @@ final class SwitcherPanel {
         return SwitcherLayout(count: count, screen: screen.visibleFrame.size).columns
     }
 
-    func show(_ apps: [NSRunningApplication], selected: Int, previews: (pid_t) -> NSImage?) {
-        guard let screen = NSScreen.main, !apps.isEmpty else { return }
+    func show(_ targets: [SwitchTarget], selected: Int, previews: (WindowKey) -> NSImage?) {
+        guard let screen = NSScreen.main, !targets.isEmpty else { return }
         let frame = screen.visibleFrame
-        let layout = SwitcherLayout(count: apps.count, screen: frame.size)
+        let layout = SwitcherLayout(count: targets.count, screen: frame.size)
         self.layout = layout
         let padding = SwitcherLayout.padding
         let size = NSSize(width: layout.viewport.width + padding * 2, height: layout.viewport.height + padding * 2)
@@ -63,14 +63,14 @@ final class SwitcherPanel {
         grid.frame.size = layout.content
 
         // The order changes on almost every opening, but most views can simply move.
-        let pids = Set(apps.map(\.processIdentifier))
-        for pid in byPID.keys where !pids.contains(pid) { discard(pid) }
-        items = apps.enumerated().map { index, app in
-            let pid = app.processIdentifier
-            let item = byPID[pid] ?? makeItem(app)
+        let keys = Set(targets.map(\.key))
+        for key in byWindow.keys where !keys.contains(key) { remove(key) }
+        items = targets.enumerated().map { index, target in
+            let item = byWindow[target.key] ?? makeItem(target)
             item.index = index
             item.frame = layout.frame(at: index)
-            item.setPreview(previews(pid))
+            item.setTitle(target.label)
+            item.setPreview(previews(target.key))
             return item
         }
         if !isVisible { grid.scroll(.zero) }
@@ -78,7 +78,8 @@ final class SwitcherPanel {
         panel.orderFrontRegardless()
     }
 
-    private func makeItem(_ app: NSRunningApplication) -> ItemView {
+    private func makeItem(_ target: SwitchTarget) -> ItemView {
+        let app = target.app
         let item = ItemView(app: app)
         item.onClick = { [weak self] in self?.onClick?($0.index) }
         item.onHover = { [weak self] item in
@@ -97,13 +98,17 @@ final class SwitcherPanel {
         }
         item.onQuit = { [weak self] in self?.onQuit?(app) }
         item.onForceQuit = { [weak self] in self?.onForceQuit?(app) }
-        byPID[app.processIdentifier] = item
+        byWindow[target.key] = item
         grid.addSubview(item)
         return item
     }
 
     func discard(_ pid: pid_t) {
-        guard let item = byPID.removeValue(forKey: pid) else { return }
+        for key in byWindow.keys where key.pid == pid { remove(key) }
+    }
+
+    private func remove(_ key: WindowKey) {
+        guard let item = byWindow.removeValue(forKey: key) else { return }
         item.removeFromSuperview()
         items.removeAll { $0 === item }
         if selected === item { selected = nil }
@@ -127,8 +132,8 @@ final class SwitcherPanel {
         selected?.isSelected = true
     }
 
-    func setPreview(_ image: NSImage?, for pid: pid_t) {
-        byPID[pid]?.setPreview(image)
+    func setPreview(_ image: NSImage?, for key: WindowKey) {
+        byWindow[key]?.setPreview(image)
     }
 
     func hide() {
@@ -161,17 +166,19 @@ private final class ItemView: NSView {
     private let thumbnail = NSImageView()
     private let smallIcon = NSImageView()
     private let label: NSTextField
+    private let appName: String
     // Keyboard-only sessions never need the hover controls.
     private lazy var quit = TileButton(symbol: "xmark.circle.fill", tint: .secondaryLabelColor,
-                                       help: "Quit \(label.stringValue)")
+                                       help: "Quit \(appName) (all windows)")
     private lazy var forceQuit = TileButton(symbol: "power.circle.fill", tint: .systemRed,
-                                            help: "Force Quit \(label.stringValue)…")
+                                            help: "Force Quit \(appName) (all windows)…")
     private lazy var warning = NSTextField(wrappingLabelWithString: "Unsaved changes will be lost.")
     private lazy var confirm = NSButton()
     private var showingControls = false
 
     init(app: NSRunningApplication) {
         let name = app.localizedName ?? "App"
+        appName = name
         icon = app.icon
         label = NSTextField(labelWithString: name)
         super.init(frame: .zero)
@@ -201,7 +208,7 @@ private final class ItemView: NSView {
         confirm.controlSize = .small
         confirm.bezelStyle = .rounded
         confirm.hasDestructiveAction = true
-        confirm.toolTip = "Force quit \(label.stringValue) and lose unsaved changes"
+        confirm.toolTip = "Force quit \(appName) and lose unsaved changes"
         confirm.setAccessibilityLabel(confirm.toolTip)
         confirm.target = self
         confirm.action = #selector(confirmForceQuit)
@@ -231,6 +238,13 @@ private final class ItemView: NSView {
         let center = floor(thumbnail.frame.midY)
         warning.frame = NSRect(x: 8, y: center - 31, width: width - 16, height: 32)
         confirm.frame = NSRect(x: floor(width / 2) - 48, y: center + 5, width: 96, height: 26)
+    }
+
+    func setTitle(_ title: String) {
+        guard label.stringValue != title else { return }
+        label.stringValue = title
+        setAccessibilityLabel(title == appName ? appName : "\(appName), \(title)")
+        needsLayout = true
     }
 
     func setPreview(_ image: NSImage?) {

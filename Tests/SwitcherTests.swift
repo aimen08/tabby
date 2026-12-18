@@ -7,6 +7,7 @@ struct SwitcherTests {
         selection()
         layout()
         keys()
+        windows()
         await previews()
         print("Switcher checks passed")
     }
@@ -83,21 +84,45 @@ struct SwitcherTests {
         precondition(actions.last == .down)
     }
 
+    static func windows() {
+        let app = NSRunningApplication.current
+        func window(_ id: CGWindowID, _ title: String, visible: Bool = true) -> WindowList.Window {
+            WindowList.Window(key: WindowKey(pid: app.processIdentifier, id: id), title: title, visible: visible)
+        }
+        let candidates = [window(7, "New Tab", visible: false), window(8, "New Tab"),
+                          window(9, ""), window(10, "Old window", visible: false)]
+        let tiles = WindowList.targets(for: app, windows: candidates, accessible: [7, 8])
+        precondition(tiles.map(\.key.id) == [8, 7])
+        precondition(tiles[0].label != tiles[1].label)
+        precondition(tiles.allSatisfy { $0.app == app })
+        let single = WindowList.targets(for: app, windows: candidates, accessible: [8])
+        precondition(single.count == 1 && single[0].key.id == 8 && single[0].number == nil)
+        let untitled = WindowList.targets(for: app, windows: [window(1, ""), window(2, "")])
+        precondition(untitled.count == 2 && untitled[0].label != untitled[1].label)
+        let fallback = WindowList.targets(for: app, windows: [])
+        precondition(fallback.count == 1 && fallback[0].key.id == kCGNullWindowID)
+    }
+
     @MainActor
     static func previews() async {
         var allowed = true
         let gate = CaptureGate()
-        let previews = WindowPreviews(hasAccess: { allowed }) { pids in
-            var jobs: [pid_t: WindowPreviews.Request] = [:]
-            for pid in pids where pid != 99 {
-                jobs[pid] = { await gate.capture(pid) }
+        let previews = WindowPreviews(hasAccess: { allowed }) { keys in
+            var jobs: [WindowKey: WindowPreviews.Request] = [:]
+            for key in keys where key.id != 99 {
+                jobs[key] = { await gate.capture(key.id) }
             }
             return jobs
         }
-        var received = Set<pid_t>()
-        previews.refresh([1, 2, 3, 4, 5, 6, 99], selected: 5) { pid, image in
-            precondition((pid == 99) == (image == nil))
-            precondition(received.insert(pid).inserted)
+        // The selected window and the first one share a process. Their previews
+        // must remain distinct even when one of the other processes exits.
+        let keys = [1, 2, 3, 4, 5, 1, 7].enumerated().map { index, pid in
+            WindowKey(pid: pid_t(pid), id: index == 6 ? 99 : CGWindowID(index + 1))
+        }
+        var received = Set<CGWindowID>()
+        previews.refresh(keys, selected: 5) { key, image in
+            precondition((key.id == 99) == (image == nil))
+            precondition(received.insert(key.id).inserted)
         }
         await waitUntil { await gate.started.count >= 4 }
         let first = await gate.started
@@ -106,16 +131,19 @@ struct SwitcherTests {
         await gate.release()
         await waitUntil { received.count == 6 }
         precondition(received == [1, 3, 4, 5, 6, 99])
-        precondition(previews.cached(2) == nil && previews.cached(1) != nil)
+        precondition(previews.cached(keys[1]) == nil && previews.cached(keys[0]) != nil)
+        precondition(previews.cached(keys[5]) != nil && previews.cached(keys[5]) !== previews.cached(keys[0]))
+        previews.discard(1)
+        precondition(previews.cached(keys[5]) == nil && previews.cached(keys[0]) == nil)
 
         await gate.reset()
-        previews.refresh([1], selected: 0) { _, _ in fatalError("Cancelled update") }
+        previews.refresh([keys[0]], selected: 0) { _, _ in fatalError("Cancelled update") }
         await waitUntil { await gate.started.contains(1) }
         allowed = false
-        previews.refresh([1], selected: 0) { _, _ in fatalError("Capture without permission") }
+        previews.refresh([keys[0]], selected: 0) { _, _ in fatalError("Capture without permission") }
         await gate.release()
         await waitUntil { await gate.finished }
-        precondition(previews.cached(1) == nil)
+        precondition(previews.cached(keys[0]) == nil)
     }
 
     @MainActor
@@ -130,13 +158,13 @@ struct SwitcherTests {
 
 /// Simulate screenshots which are already in flight and can't be cancelled by the caller.
 private actor CaptureGate {
-    var started = Set<pid_t>()
+    var started = Set<CGWindowID>()
     var finished = false
     private var open = false
     private var waiting: [CheckedContinuation<Void, Never>] = []
 
-    func capture(_ pid: pid_t) async -> NSImage {
-        started.insert(pid)
+    func capture(_ id: CGWindowID) async -> NSImage {
+        started.insert(id)
         if !open { await withCheckedContinuation { waiting.append($0) } }
         finished = true
         return NSImage(size: NSSize(width: 4, height: 4))

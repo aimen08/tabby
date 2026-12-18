@@ -47,6 +47,8 @@ struct SwitcherSelection {
     private(set) var index: Int
     private(set) var usingMouse = false
 
+    init(index: Int) { self.index = index }
+
     init(count: Int, frontIsListed: Bool, reverse: Bool) {
         index = reverse ? count - 1 : (frontIsListed ? 1 : 0) % count
     }

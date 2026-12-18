@@ -5,7 +5,7 @@
 # Tabby
 
 **A minimal ⌥Tab app switcher for macOS.**
-Hold ⌥, tap Tab, see every app as a live window preview, let go to switch.
+Hold ⌥, tap Tab, see your windows as live previews, let go to switch.
 
 ![macOS](https://img.shields.io/badge/macOS-14%2B-007AFF?style=flat&logo=apple&logoColor=white)
 ![Swift](https://img.shields.io/badge/Swift-5.9-F05138?style=flat&logo=swift&logoColor=white)
@@ -21,10 +21,11 @@ Hold ⌥, tap Tab, see every app as a live window preview, let go to switch.
 
 ## Features
 
-- **Live previews**: each app's main window, captured with ScreenCaptureKit every time the switcher opens, even when the app is hidden or the window is minimized; an app with no window shows its icon
+- **Separate window previews** let you pick a specific Chrome window or another app’s window. Windows from the same app appear together with numbered titles. Tabs in one window share a tile.
+- **Fresh previews** load each time the panel opens, including for hidden apps and minimized windows. Apps with no window show their icon.
 - **Most recent first**: apps are ordered by when you last used them, like ⌘Tab
 - **Hover a preview** to select it. Releasing ⌥ after hovering keeps the panel open for a click. Use ⌥Tab or an arrow key to resume keyboard selection. Click outside or press `esc` to close.
-- **Quit from the switcher** by hovering over a preview and clicking ✕ (quit) or ⏻ (force quit). Confirm Force Quit on the tile or move away to cancel.
+- **Quit from the switcher** by hovering over a preview and clicking ✕ (quit) or ⏻ (force quit). Both actions affect the entire app. Confirm Force Quit on the tile or move away to cancel.
 - **Instant flip**: a quick ⌥Tab tap jumps to your last app without showing the panel
 - **Every Space**: the panel shows on the current desktop and over full-screen apps
 - **Menu bar only**: no Dock icon; the menu shows permission status, pause, launch at login, updates and quit
@@ -34,10 +35,10 @@ Hold ⌥, tap Tab, see every app as a live window preview, let go to switch.
 
 | Action                       | Keys          |
 |------------------------------|---------------|
-| Open switcher / next app     | `⌥Tab`        |
-| Previous app                 | `⌥⇧Tab`       |
+| Open switcher / next window  | `⌥Tab`        |
+| Previous window              | `⌥⇧Tab`       |
 | Move selection               | `←` `→` `↑` `↓` |
-| Switch to selected app       | release `⌥`, `↩`, or click |
+| Switch to selection          | release `⌥`, `↩`, or click |
 | Cancel                       | `esc`         |
 | Quit / force quit an app     | hover a preview, click ✕ / ⏻ |
 
