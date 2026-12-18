@@ -6,6 +6,19 @@
     <description>A minimal ⌥Tab app switcher for macOS.</description>
     <language>en</language>
     <item>
+      <title>1.0.7</title>
+      <link>https://github.com/aimen08/tabby/releases/tag/v1.0.7</link>
+      <sparkle:informationalUpdate>
+        <sparkle:belowVersion>12</sparkle:belowVersion>
+      </sparkle:informationalUpdate>
+      <pubDate>Fri, 18 Dec 2026 10:46:47 GMT</pubDate>
+      <sparkle:version>19</sparkle:version>
+      <sparkle:shortVersionString>1.0.7</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <description><![CDATA[<p>Hold ⌥Tab to see separate, numbered previews for windows from the same app, including Chrome windows with identical titles. Select a window to bring it forward or restore it if minimized. A quick ⌥Tab still switches to your previous app. Quit and Force Quit still apply to the whole app. If you use 1.0.4 or earlier, download Tabby.dmg from the release page, replace Tabby in Applications, then allow Accessibility and Screen Recording again.</p>]]></description>
+      <enclosure url="https://github.com/aimen08/tabby/releases/download/v1.0.7/Tabby.dmg" type="application/octet-stream" sparkle:edSignature="Y3tHipRx//V0d39oZ2t2IasvKFvnlk8esBfWq9Y1o02H4ByZJj5LQdLTmiPuExZGwmmbv/5Pp/tVEjvZFPP/BQ==" length="1629540" />
+    </item>
+    <item>
       <title>1.0.6</title>
       <link>https://github.com/aimen08/tabby/releases/tag/v1.0.6</link>
       <sparkle:informationalUpdate>

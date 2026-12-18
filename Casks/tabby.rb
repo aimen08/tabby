@@ -1,7 +1,7 @@
 cask "tabby" do
   # Scripts/release.sh rewrites the version and checksum on every release.
-  version "1.0.6"
-  sha256 "0fde407ee595e7e461b80abde835534f35bdbc8d6b113e6d959feb125fb3d433"
+  version "1.0.7"
+  sha256 "26cee026ab481bb3ba229ce8148faa356163e2976fcad619caca5621adec8399"
 
   url "https://github.com/aimen08/tabby/releases/download/v#{version}/Tabby.dmg"
   name "Tabby"
